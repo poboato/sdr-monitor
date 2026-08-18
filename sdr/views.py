@@ -18,6 +18,7 @@ import common.utils.files
 import common.utils.filters
 import math
 import monitor.settings
+import os
 import numpy as np
 import sdr.drawer
 import sdr.utils.group
@@ -126,6 +127,7 @@ def transmissions(request):
     options_lists = common.utils.filters.get_options_lists(request, items, ["device_name", "modulation", "group_name", "class_name"])
     items = common.utils.filters.filter(request, items)
     items = common.utils.filters.order_by(request, items, ["-datetime", "frequency"])
+    items = [item for item in items if item.data_file and os.path.exists(item.data_file.path)]
     page_size = int(request.GET.get("page_size", "100"))
     items = Paginator(items, page_size).get_page(request.GET.get("page"))
     return render(request, "transmissions.html", dict({"items": items}, **options_lists))
@@ -147,6 +149,8 @@ def transmission(request, transmission_id):
 def transmission_data(request, transmission_id):
     format = request.GET.get("format")
     t = Transmission.objects.get(id=transmission_id)
+    if not t.data_file or not os.path.exists(t.data_file.path):
+        raise Http404("Transmission data file not found")
     data = np.memmap(t.data_file.path, dtype=np.uint8, mode="r")
     sample_rate = t.end_frequency - t.begin_frequency
     if format == "spectrogram":
