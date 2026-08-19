@@ -53,9 +53,11 @@ class Reader(threading.Thread):
                 if parser.on_message(client, message):
                     return True
             except django.db.OperationalError:
-                self.__logger.warn("reset db connection")
+                self.__logger.warning("reset db connection, topic: %s" % (message.topic))
                 django.db.connection.close()
-            except Exception as e:
-                pass
-                self.__logger.warn("exception: %s" % e)
-        self.__logger.warn("can not parse, topic: %s" % (message.topic))
+            except Exception:
+                # A failure here silently drops the message (a transmission
+                # chunk, a spectrogram, ...), so keep the full traceback --
+                # the exception message alone is very hard to act on.
+                self.__logger.exception("%s failed, topic: %s" % (type(parser).__name__, message.topic))
+        self.__logger.warning("can not parse, topic: %s" % (message.topic))
