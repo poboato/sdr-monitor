@@ -3,6 +3,7 @@ from django.utils.timezone import localtime
 from sdr.models import *
 from sdr.signals import decode_txt
 import datetime
+import django.db
 import logging
 import sdr.utils.sound_classifier
 import threading
@@ -61,31 +62,42 @@ class ClassifierController(threading.Thread):
         else:
             return (best_modulation, modulations[best_modulation])
 
+    def process_pending(self, default_modulation, default_media_class):
+        cut_dt = timezone.now() - timezone.timedelta(seconds=10)
+        for t in Transmission.objects.filter(end_date__lt=cut_dt, media_class=default_media_class).order_by("begin_date").all():
+            if t.modulation == default_modulation:
+                modulation, (media_class, accuracy) = self.get_modulation(t)
+                t.modulation = modulation
+                t.media_class = media_class
+                t.accuracy = accuracy
+                t.save()
+            else:
+                media_class, accuracy = self.get_media_class(t)
+                t.media_class = media_class
+                t.accuracy = accuracy
+                t.save()
+            self.__logger.info(
+                "id: %d, frequency: %d Hz, date: %s, duration: %s, modulation: %s, class: %s, accuracy: %.2f"
+                % (t.id, t.middle_frequency(), localtime(t.end_date.replace(microsecond=0)), t.duration(), t.modulation, t.media_class, accuracy)
+            )
+            if not self.__is_working:
+                break
+
     def run(self):
         default_modulation = get_default_modulation()
         default_media_class = get_default_media_class()
         self.__logger.debug("start")
         while self.__is_working:
             self.__logger.debug("processing")
-            cut_dt = timezone.now() - timezone.timedelta(seconds=10)
-            for t in Transmission.objects.filter(end_date__lt=cut_dt, media_class=default_media_class).order_by("begin_date").all():
-                if t.modulation == default_modulation:
-                    modulation, (media_class, accuracy) = self.get_modulation(t)
-                    t.modulation = modulation
-                    t.media_class = media_class
-                    t.accuracy = accuracy
-                    t.save()
-                else:
-                    media_class, accuracy = self.get_media_class(t)
-                    t.media_class = media_class
-                    t.accuracy = accuracy
-                    t.save()
-                self.__logger.info(
-                    "id: %d, frequency: %d Hz, date: %s, duration: %s, modulation: %s, class: %s, accuracy: %.2f"
-                    % (t.id, t.middle_frequency(), localtime(t.end_date.replace(microsecond=0)), t.duration(), t.modulation, t.media_class, accuracy)
-                )
-                if not self.__is_working:
-                    break
+            try:
+                self.process_pending(default_modulation, default_media_class)
+            except django.db.OperationalError as e:
+                # A transient error ("database is locked" under a concurrent
+                # write burst) must not kill the thread permanently -- the
+                # process stays up, so nothing restarts it and classification
+                # silently stops until the next container restart.
+                self.__logger.warning("database error, will retry: %s" % e)
+                django.db.close_old_connections()
             time.sleep(1)
         self.__logger.debug("stop")
 
